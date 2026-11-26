@@ -35,3 +35,30 @@ IdentityLogonEvents
     TargetedAccounts,
     Accounts
 | order by TargetedAccounts desc
+
+// Correlate failures followed by success
+// This helps identify successful sprays:
+let TimeWindow = 2h;
+let FailedSprayIPs =
+IdentityLogonEvents
+| where Timestamp > ago(TimeWindow)
+| where ActionType == "LogonFailed"
+| summarize
+    FailedAttempts = count(),
+    TargetedAccounts = dcount(AccountUpn)
+    by IPAddress
+| where TargetedAccounts >= 200;
+IdentityLogonEvents
+| where Timestamp > ago(TimeWindow)
+| where ActionType in ("LogonSuccess", "LogonSucceeded")
+| join kind=inner FailedSprayIPs on IPAddress
+| summarize
+    SuccessfulAccounts = dcount(AccountUpn),
+    SuccessfulUsers = make_set(AccountUpn, 100)
+    by IPAddress, FailedAttempts, TargetedAccounts
+| project
+    IPAddress,
+    FailedAttempts,
+    TargetedAccounts,
+    SuccessfulAccounts,
+    SuccessfulUsers
