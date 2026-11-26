@@ -1,0 +1,32 @@
+// A single source IP (or device) attempting authentication against many distinct accounts.
+// The attempts spread over a longer period to evade threshold-based detections.
+// Multiple failures with little or no success.
+// Activity occurring within a configurable time window (e.g., 3 hours).
+let TimeWindow = 3h;
+let MinAccountsTargeted = 200;
+let MinFailures = 300;
+
+IdentityLogonEvents
+| where Timestamp > ago(TimeWindow)
+| where ActionType == "LogonFailed"
+| where isnotempty(AccountUpn)
+| where isnotempty(IPAddress)
+| summarize
+    FailedAttempts = count(),
+    TargetedAccounts = dcount(AccountUpn),
+    Accounts = make_set(AccountUpn, 500),
+    FirstSeen = min(Timestamp),
+    LastSeen = max(Timestamp)
+    by IPAddress
+| where TargetedAccounts >= MinAccountsTargeted
+| where FailedAttempts >= MinFailures
+| extend DurationMinutes = datetime_diff("minute", LastSeen, FirstSeen)
+| project
+    FirstSeen,
+    LastSeen,
+    DurationMinutes,
+    IPAddress,
+    FailedAttempts,
+    TargetedAccounts,
+    Accounts
+| order by TargetedAccounts desc
