@@ -92,3 +92,88 @@ SigninLogs
     ConditionalAccessStatus,
     KnownCountries
 | order by TimeGenerated desc
+
+-----------------------
+// Successful sign-in to a remote service
+// Country never seen before for that user
+// Impossible travel (country changes within a short period)
+// Exclude first-time users with no baseline
+-------------------------
+let BaselinePeriod = 30d;
+let DetectionPeriod = 1d;
+let ImpossibleTravelWindow = 4h;
+
+// Historical countries observed for each user
+let KnownLocations =
+SigninLogs
+| where TimeGenerated between (ago(BaselinePeriod) .. ago(DetectionPeriod))
+| where ResultType == 0
+| extend Country = tostring(LocationDetails.countryOrRegion)
+| where isnotempty(Country)
+| distinct UserPrincipalName, Country;
+
+// Successful sign-ins during detection period
+let RecentSuccessfulSignins =
+SigninLogs
+| where TimeGenerated > ago(DetectionPeriod)
+| where ResultType == 0
+| extend Country = tostring(LocationDetails.countryOrRegion)
+| where isnotempty(Country)
+| project
+    TimeGenerated,
+    UserPrincipalName,
+    IPAddress,
+    Country,
+    AppDisplayName,
+    ClientAppUsed,
+    ConditionalAccessStatus;
+
+// Identify sign-ins from countries never previously seen
+let NewCountrySignins =
+RecentSuccessfulSignins
+| join kind=leftanti KnownLocations on UserPrincipalName, Country;
+
+// Build impossible-travel context
+let ImpossibleTravelEvents =
+SigninLogs
+| where TimeGenerated > ago(DetectionPeriod)
+| where ResultType == 0
+| extend Country = tostring(LocationDetails.countryOrRegion)
+| where isnotempty(Country)
+| sort by UserPrincipalName asc, TimeGenerated asc
+| serialize
+| extend
+    PreviousUser = prev(UserPrincipalName),
+    PreviousCountry = prev(Country),
+    PreviousTime = prev(TimeGenerated),
+    PreviousIP = prev(IPAddress)
+| where UserPrincipalName == PreviousUser
+| where Country != PreviousCountry
+| extend TravelTime = TimeGenerated - PreviousTime
+| where TravelTime <= ImpossibleTravelWindow
+| project
+    UserPrincipalName,
+    TimeGenerated,
+    PreviousCountry,
+    Country,
+    PreviousTime,
+    PreviousIP,
+    TravelTime;
+
+// Final correlation
+NewCountrySignins
+| join kind=inner (
+    ImpossibleTravelEvents
+) on UserPrincipalName, TimeGenerated, Country
+| project
+    TimeGenerated,
+    UserPrincipalName,
+    IPAddress,
+    PreviousIP,
+    PreviousCountry,
+    NewCountry = Country,
+    TravelTime,
+    AppDisplayName,
+    ClientAppUsed,
+    ConditionalAccessStatus
+| order by TimeGenerated desc
