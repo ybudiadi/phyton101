@@ -62,3 +62,33 @@ IdentityLogonEvents
     TargetedAccounts,
     SuccessfulAccounts,
     SuccessfulUsers
+
+// Valid account access to external remote services from an unusual geographic location
+let BaselinePeriod = 30d;
+let DetectionPeriod = 1d;
+// Historical countries per user
+let KnownLocations =
+SigninLogs
+| where TimeGenerated between (ago(BaselinePeriod) .. ago(DetectionPeriod))
+| where ResultType == 0
+| where isnotempty(LocationDetails.countryOrRegion)
+| summarize KnownCountries = make_set(LocationDetails.countryOrRegion, 100)
+    by UserPrincipalName;
+// Recent successful sign-ins
+SigninLogs
+| where TimeGenerated > ago(DetectionPeriod)
+| where ResultType == 0
+| where isnotempty(LocationDetails.countryOrRegion)
+| extend Country = tostring(LocationDetails.countryOrRegion)
+| lookup kind=leftouter KnownLocations on UserPrincipalName
+| where Country !in (KnownCountries)
+| project
+    TimeGenerated,
+    UserPrincipalName,
+    Country,
+    IPAddress,
+    AppDisplayName,
+    ClientAppUsed,
+    ConditionalAccessStatus,
+    KnownCountries
+| order by TimeGenerated desc
